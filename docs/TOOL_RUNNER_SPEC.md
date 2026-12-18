@@ -4,6 +4,8 @@
 
 ## 装配与授权
 
+M5 的便携入口根据已批准的本机执行计划构造固定绑定。项目配置只提供候选 argv 和附加路径限制。可信 Host 才能选择容器内可执行路径、argv、相对工作目录与挂载列表；Runner 使用 `--pull never`，并在挂载前后检查受保护路径。通用实施绑定的 DIFF 额外保存相对于批准 commit 的累计差异，供修订周期后的审查使用，同时保留当次 Agent 候选的实际文件差异。
+
 `ProcessToolRunner.create({docker?,context?,image,namespace?,bindings})` 只接受本机 npipe/unix Docker context、Linux 引擎及启用 seccomp 的环境。image 必须为本地已有的 `repository@sha256:…`，禁止可变 tag 和隐式 volumes。Runner 不自行下载镜像，也不回退到宿主执行。生产 Host 保护其 provider 配置、数据库、Docker endpoint 与 worktree 根目录。
 
 ```js
@@ -24,6 +26,8 @@ const tool = await ProcessToolRunner.create({
 只允许显式环境键；Host 当前请求的环境 allowlist 为空，默认不注入宿主变量。敏感名称如 TOKEN/PASSWORD/SECRET/CREDENTIAL/PRIVATE_KEY/API_KEY 也被拒绝。工具输出作为不可信文本保存，不能成为身份、审批或可执行宿主代码。
 
 ## 工作区与租约
+
+M5 为同一个 Git common directory 保存 `cccp-lease-authority.json`，记录真实仓库身份及唯一 Runtime 数据库路径和文件身份。首次创建使用原子文件关联，其他入口须与原记录匹配。此文件属于创建执行 worktree 时的 Git 元数据副作用。租约仍由 Runtime SQLite 管理；原 owner 消失后，必须核对其未完成的真实工具和 Agent 执行，才能释放原租约。
 
 `GitWorkspaceManager.create({database,root,workspaces?})` 的 `register({workspace_ref,repository,baseRevision='HEAD'})` 将 ref 绑定到确定 commit 和 managed root 内的 detached worktree。重新注册不得改变来源和 commit。Human Directed 的 Profile.repository 必须指向这个已存在的 worktree；不得在已审批后悄悄迁移路径。
 

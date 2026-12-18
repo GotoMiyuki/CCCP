@@ -7,16 +7,20 @@ export function processAlive(pid) {
   catch (error) { return error.code !== 'ESRCH'; } // Permission denial is not proof of death.
 }
 export class SqliteDatabase {
-  static async open({ path, fault = () => {} } = {}) {
+  static async open({ path, fault = () => {}, readOnly = false } = {}) {
     const [major, minor] = process.versions.node.split('.').map(Number);
     requireRuntime(major > 24 || major === 24 && minor >= 14, 'UNSUPPORTED_CAPABILITY', 'SQLite backend requires Node >=24.14');
     requireRuntime(typeof path === 'string' && path.length > 0, 'INVALID_RUNTIME_CONTRACT', 'SQLite path required');
     const { DatabaseSync } = await import('node:sqlite');
     const database = new SqliteDatabase();
     database.path = path === ':memory:' ? path : resolve(path); database.durable = path !== ':memory:';
-    database.owner = randomUUID(); database.pid = process.pid; database.fault = fault;
-    database.db = new DatabaseSync(database.path, { timeout: 5000, enableForeignKeyConstraints: true, allowExtension: false });
+    database.owner = randomUUID(); database.pid = process.pid; database.fault = fault; database.readOnly = readOnly;
+    database.db = new DatabaseSync(database.path, { readOnly, timeout: 5000, enableForeignKeyConstraints: true, allowExtension: false });
     try {
+      if (readOnly) {
+        requireRuntime(database.db.prepare('PRAGMA user_version').get().user_version === 1, 'UNSUPPORTED_STORAGE_VERSION', 'Cannot read this Runtime database version');
+        return database;
+      }
       database.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;');
       database.transaction(() => {
         const version = database.db.prepare('PRAGMA user_version').get().user_version;
@@ -41,7 +45,7 @@ export class SqliteDatabase {
     } catch (error) { database.db.close(); throw error; }
   }
   transaction(work) {
-    this.db.exec('BEGIN IMMEDIATE');
+    this.db.exec(this.readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
     try {
       const result = work();
       requireRuntime(!result?.then, 'INVALID_TRANSACTION', 'SQLite transactions must be synchronous');
@@ -61,7 +65,7 @@ export class SqliteDatabase {
   }
   close() {
     if (!this.db.isOpen) return;
-    this.transaction(() => { this.db.prepare('DELETE FROM task_owners WHERE owner=?').run(this.owner); });
+    if (!this.readOnly) this.transaction(() => { this.db.prepare('DELETE FROM task_owners WHERE owner=?').run(this.owner); });
     this.db.close();
   }
 }

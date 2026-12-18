@@ -2,13 +2,32 @@
 
 根据 **CCCP v1.0 Design Guide** 实现的首版协议参考库。使用 Node.js 标准库，无第三方运行或测试依赖。
 
-冻结语义以原始 Design Guide 为准。包版本 `0.2.0` 是实现版本，消息中的协议版本仍为 `1.0`。新增 Schema 和实现规范均为可审查的实现草案，未宣布冻结 CCCP v1.1。
+冻结语义以原始 Design Guide 为准。包版本 `0.3.0` 是实现版本，消息中的协议版本仍为 `1.0`。新增 Schema 和实现规范均为可审查的实现草案，未宣布冻结 CCCP v1.1。
 
 第一次使用请从[用户使用说明](docs/USER_GUIDE.md)开始，运行本地演示、查看自己的仓库，并了解如何参与真实任务的授权与验收。
 
+## 便携 CLI
+
+安装完整 CLI 需要 Node.js 24.14+ 和 Git。发行包可以从源码目录用 `npm pack` 创建。
+
+```powershell
+npm install -g ./cccp-reference-0.3.0.tgz
+cccp --version
+cccp setup --provider deepseek-responses
+cd <已有Git仓库的任意子目录>
+cccp doctor
+cccp
+```
+
+本机登记、会话、任务证据和隔离 worktree 默认保存在用户目录 `~/.cccp`。需要真实实施与测试时，请按用户指南配置预置依赖的本机 Linux Docker 固定 digest 镜像及可信验证绑定。讨论和历史查询无需 Docker，已保存的历史也可在没有模型凭据时查看。
+
+会话中用 `/draft`、`/show`、`/approve <版本>` 和 `/run` 进行审查后的授权流程。退出后可用 `cccp resume <会话ID>` 恢复，独立命令 `cccp tasks`、`cccp task show <任务ID>`、`cccp diff <任务ID>`、`cccp review <任务ID>` 和 `cccp accept <任务ID> --reason "..."` 访问持久记录与验收。隔离成果保留在输出的 worktree 目录中。
+
+卸载程序使用 `npm uninstall -g cccp-reference`。用户数据和隔离成果继续保存在本机。原有日期示例与开发命令仍可从源码目录使用。
+
 ## 运行
 
-需要 Node.js 22 或以上。Git Discovery 及 Git 集成测试还需要本机 Git。
+核心协议库基线 Node.js 22 或以上，完整 CLI 和持久化测试需要 Node.js 24.14+。Git Discovery 及 Git 集成测试还需要本机 Git。
 
 ```powershell
 npm test

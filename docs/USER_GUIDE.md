@@ -1,4 +1,64 @@
-# CCCP v0.2.0 用户指南
+# CCCP v0.3.0 用户指南
+
+## 便携 CLI（推荐）
+
+完整 CLI 需要 Node.js 24.14+ 和 Git。安装发行包后，可从任意已有 Git 工作区的子目录使用 `cccp`。
+
+```powershell
+npm install -g ./cccp-reference-0.3.0.tgz
+cccp --version
+cccp setup --provider deepseek-responses
+# 在终端设置自己的 DEEPSEEK_API_KEY，然后进入项目
+cd C:\path\to\your-repository
+cccp doctor
+cccp
+```
+
+`setup` 可选择 `openai-responses` 或 `deepseek-responses` 作为讨论 Provider，支持 `--model`、`--model-env`、`--api-key-env`。模型密钥通过指定的环境变量提供，请避免写入项目配置。CCCP 不自动加载目标仓库中的 .env 文件。
+
+### 一次协作的流程
+
+1. 在交互提示符输入需求，例如“先讨论方案，暂时不要改代码”。启动输出会标明仓库、分支、提交、来源改动和讨论服务。
+2. 使用 `/draft` 生成草稿，`/show <版本>` 查阅目标、范围、验证条件、预计执行目录及外部模型服务。如需补充需求，生成新版草稿。
+3. 明确同意草稿后使用 `/approve <版本>`，它会走原有 Human 审批及 HostRuntime 创建任务流程。用户未提交内容不会进入批准的基准。
+4. `/run` 或退出后使用 `cccp run <任务ID>`。实施和测试使用受管 detached worktree，测试使用固定 digest Linux Docker 镜像、绑定的参数数组和只读挂载，不自动安装依赖。
+5. 用 `/task` 查看结果和逐条审查结论。到达 HUMAN_ACCEPTANCE 时，确认差异、验证范围与证据后，`/accept <理由>` 或 `/defer <理由>` 使用原有人工验收服务。
+6. 用 `/exit` 或 Ctrl+C 结束终端交互。退出时会打印 `cccp resume <会话ID>`。会话 ID、任务 ID 和草稿版本分别使用。
+
+| 命令 | 用途 |
+|---|---|
+| `cccp init` / `cccp init --shared` | 重复登记当前项目；显式生成共享项目配置时预览路径和内容，并禁止覆盖 |
+| `cccp config` / `cccp discover` | 有效配置、来源、候选验证命令和环境识别 |
+| `cccp doctor` | Node、Git、Provider 凭据配置、本地 Docker 固定镜像与验证绑定诊断 |
+| `cccp resume [session-id]` | 恢复当前项目的会话；非交互环境须指定 ID |
+| `cccp status` / `cccp tasks` / `cccp task show <id>` | 查询项目、会话、任务状态、待对账操作与成果路径 |
+| `cccp run <id>` | 请求执行已批准任务 |
+| `cccp diff <id>` / `cccp review <id>` | 查阅保存的差异、测试、证据版本、偏差和审查结论 |
+| `cccp accept <id> --reason "..."` / `cccp defer <id> --reason "..."` | 记录人工验收或暂缓 |
+| `cccp recover <id>` | 诊断并依既有恢复协调器处理已提交任务；不会重新实施未知效果 |
+| `cccp export <id> --output <file>` | 导出证据索引、验证结果和审查摘要，拒绝覆盖已有文件 |
+
+返回码 0 表示命令成功，1 表示操作失败，2 表示命令用法错误。查询到 BLOCKED 也可能返回 0，任务完成情况以协议任务状态为准。没有凭据时仍可查询历史、差异和已有证据。
+
+### 可信执行配置
+
+本机全局配置默认在 `~/.cccp/config.json`。可将 `examples/portable-host-config.json` 的示例字段与 setup 生成的配置合并。请查看 `cccp discover` 的候选命令，选择自己的本地镜像 digest，并在可信全局配置 `bindings` 中明确关联候选 ID、相对工作目录、argv、固定容器 executable/argv 和可读路径。示例中的 Node 镜像 digest 是开发验收所使用的镜像，使用前通过 doctor 核对本地已存在。
+
+Python 可用 `apply_runtime: "python"`，根据固定镜像内的真实路径设置 `apply_executable`（例如 `/usr/bin/python3`），并配置同一镜像中的 `python -B -m unittest discover -s tests` 或已预置依赖的 pytest 绑定。多模块项目的 discover/doctor 会按目录列出候选项，一个模块的成功不代表整个项目均已验证。
+
+项目可选 `.cccp/config.json` 只允许独立格式版本 `configVersion`、项目名称 `project`、候选 `verification` 和附加 `protectedPaths`，参见 `examples/portable-project-config.json`。项目配置不会替换 Provider、凭据、镜像或容器程序。通用实施范围应为明确的已有普通文件或目录，目录授权会覆盖其子文件，因此应先核对范围。新增文件需位于获批的已有目录中，且父目录已有。镜像和验证绑定不可用时执行会停止，保留已有记录。
+
+### 本机数据与故障恢复
+
+默认数据根目录为系统用户目录下 `.cccp`，可设置 `CCCP_HOME` 为与来源仓库和程序安装目录独立的位置。登记由规范化 Git common directory 和本机文件身份确定，同仓库的 worktree 共用一份任务数据库和租约。工作区注册会写 Git 元数据中的租约 authority 文件及 worktree 记录，原来源分支、索引和文件保留。不同 clone 各自登记，即使 remote 相同。
+
+- 第一次运行会话会在本机数据根目录保存会话。默认不添加项目配置文件或忽略规则。
+- 旧版项目中的 `.cccp/chat.sqlite`、`.cccp/chat-runtime.sqlite` 与原 worktree 保留。发现旧数据时先使用下方源码旧入口，同一启动目录及原 `--config` 查询、恢复和收尾。禁止复制正在运行的 SQLite 主文件或更改旧任务的执行目录。如果旧入口的数据保存在其他启动目录，务必先核对该目录，保持原数据库作为唯一租约 authority。
+- 仓库移动、路径复用或身份变更时，`cccp status` 提供旧登记信息。对于尚未产生会话或任务的空登记，可核对 ID 后用 `cccp init --reassociate <old-repository-id>` 归档旧登记并建立新 ID。已有会话、Runtime 或执行工作区需先对账，保留历史数据。
+- 中断后优先使用 `cccp task show <id>` 和 `cccp recover <id>`。若输出 RECONCILIATION_REQUIRED 或 DELIVERY_UNCERTAIN，需根据关联 ID 确认外部执行已停止或提交是否发生。租约到期不证明旧执行停止。
+- `npm uninstall -g cccp-reference` 卸载程序，保留用户数据、证据与隔离成果。升级或备份前应关闭正在运行的 CCCP 进程，备份完整本机数据目录（包括 SQLite WAL/SHM 和隔离 worktree）；旧已批准路径不得静默更换。
+
+## 从源码运行交互宿主
 
 **我现在打开 CCCP，第一句话应该输入在哪里？** 按第 1 节启动讨论，在终端提示符后输入自己的需求。你可以生成并批准草稿。想体验真实实施、测试和审查，可以从日期示例开始。
 

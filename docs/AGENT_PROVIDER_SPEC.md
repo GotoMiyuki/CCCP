@@ -38,6 +38,8 @@ Host 只接受通过全部本地校验、明确记录 `accepted=true` 且绑定�
 
 ## 取消与恢复
 
+M5 将实际收到的 Responses 终态随 response ID 一起持久化到 execution binding 中，即使该响应未能生成有效 ReviewResult。无可查询远端状态的 stateless Provider 仅能根据此前持久记录的可信终态确认已经停止。未记录终态的旧 run 仍需要对账，不以 response ID、超时、进程退出或错误码推断远端停止。
+
 Human Stop 先由 Controller 记录，再异步中断活动 turn/response。取消失败不能撤销 Human Stop。恢复时，simulation run 可标记 INTERRUPTED；真实 RUNNING run，以及因传输/本地失败而未证明外部终态的 FAILED/INTERRUPTED run，必须由原类型 provider 对账并证明停止。Responses 后端用持久 response ID 查询并确认终态；App Server 当前没有跨进程可证明的远端 turn reconciliation，因此未完成的 App Server run 一律 fail-closed。无法证明时返回 `RECONCILIATION_REQUIRED`，不释放租约、不接受迟到结果、不自动重试。
 
 相同门禁也适用于未重启的 Host：EFFECT_UNKNOWN、INTERRUPTED 或其他未证明进程树停止的真实工具尝试，必须先由原 ToolRunner reconcile，才允许 resume 或派发后续工具。重新 Discovery 只能证明仓库现状，不能证明旧进程已停止。

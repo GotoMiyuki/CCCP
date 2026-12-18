@@ -9,6 +9,8 @@ import { processAlive } from '../stores/sqlite-database.mjs';
 import { requiresReconciliation } from '../tools/effect-reconciler.mjs';
 import { safeGit } from '../../safe-git.mjs';
 import { SqliteStateStore } from '../stores/sqlite-state-store.mjs';
+import { claimLeaseAuthority } from './lease-authority.mjs';
+import { requiresAgentReconciliation } from '../recovery-coordinator.mjs';
 
 const git = async (cwd, args) => (await safeGit(cwd, args)).stdout.trim();
 function inside(root, path) {
@@ -37,6 +39,7 @@ export class GitWorkspaceManager extends WorkspaceManager {
     const source = canonicalRepository(repository);
     const base = await git(source, ['rev-parse', '--verify', '--end-of-options', `${baseRevision}^{commit}`]);
     const common = canonicalRepository(await git(source, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+    await claimLeaseAuthority(common, this.database);
     const prior = this.database.db.prepare('SELECT data FROM workspaces WHERE ref=?').get(workspace_ref);
     if (prior) {
       const value = JSON.parse(prior.data);
@@ -77,21 +80,35 @@ export class GitWorkspaceManager extends WorkspaceManager {
     const workspace = this.database.db.prepare('SELECT data FROM workspaces').all().map(row => JSON.parse(row.data)).find(row => row.repository_identity === identity);
     requireRuntime(workspace, 'WORKSPACE_NOT_FOUND', 'Lease requires a registered worktree'); return workspace.repository_ref;
   }
-  async acquireLease(identity, taskId, mode) { return this.leases.acquire(this.#repository(identity), taskId, mode); }
-  async reconcileRepository(identity, tool) {
+  async acquireLease(identity, taskId, mode) {
     const repository = this.#repository(identity);
+    await claimLeaseAuthority(repository, this.database);
+    return this.leases.acquire(repository, taskId, mode);
+  }
+  async reconcileRepository(identity, tool, agent) {
+    const repository = this.#repository(identity);
+    await claimLeaseAuthority(repository, this.database);
     const prior = this.database.db.prepare('SELECT * FROM repository_leases WHERE identity=?').get(repository);
     if (!prior) return;
     requireRuntime(!processAlive(prior.pid), 'LEASE_CONFLICT', 'A live owner cannot be displaced, even after expiry');
     const hasTask = this.database.db.prepare('SELECT task_id FROM tasks WHERE task_id=?').get(prior.task_id);
-    const attempts = hasTask ? (await new SqliteStateStore({ database: this.database }).recover(prior.task_id)).data.operations ?? [] : [];
+    const priorTask = hasTask ? (await new SqliteStateStore({ database: this.database }).recover(prior.task_id)).data : null;
+    const attempts = priorTask?.operations ?? [];
     requireRuntime(hasTask || !this.database.db.prepare('SELECT 1 FROM operation_attempts WHERE task_id=?').get(prior.task_id), 'CORRUPT_RECOVERY', 'Attempts exist without a committed task');
     const workspace = this.database.db.prepare('SELECT data FROM workspaces').all().map(row => JSON.parse(row.data)).find(w => w.task_id === prior.task_id && w.repository_ref === repository);
     for (const operation of attempts) {
       if (requiresReconciliation(operation)) {
         requireRuntime(workspace && typeof tool.reconcile === 'function', 'RECONCILIATION_REQUIRED', 'Orphaned execution requires its original runner and workspace');
         const result = await tool.reconcile({ task_id: prior.task_id, attempt_id: operation.attempt_id, workspace, execution_binding: operation.execution_binding });
-        requireRuntime(result.stopped, 'RECONCILIATION_REQUIRED', 'Old container has not been proven stopped');
+        requireRuntime(result.stopped, 'RECONCILIATION_REQUIRED', `Old container has not been proven stopped (task ${prior.task_id}, attempt ${operation.attempt_id})`);
+      }
+    }
+    for (const run of priorTask?.agent_runs ?? []) {
+      if (requiresAgentReconciliation(run)) {
+        requireRuntime(typeof agent?.reconcile === 'function' && (await agent.capabilities()).simulation === false,
+          'RECONCILIATION_REQUIRED', `Orphaned Agent requires its original real provider (task ${prior.task_id}, run ${run.run_id})`);
+        const result = await agent.reconcile(run);
+        requireRuntime(result.stopped === true, 'RECONCILIATION_REQUIRED', `Old Agent execution has not been proven stopped (task ${prior.task_id}, run ${run.run_id})`);
       }
     }
     this.database.transaction(() => {

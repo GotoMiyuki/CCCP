@@ -48,6 +48,8 @@ SqliteIdentityProvider / DurableBridge 的安装配置属于可信宿主，重�
 
 ## CLI 与验收
 
+M5 的本机登记数据库独立于 Runtime SQLite，仅保存仓库身份、来源路径及数据定位；登记格式有独立版本。便携的只读任务查询以 SQLite read-only 连接校验原事件和证据，不创建 Runtime 数据库或模型 Provider。旧入口的原数据路径保持可读，发现旧 Runtime 或冲突的租约 authority 时停止新的便携写入，先对账原记录。
+
 ```text
 node src/runtime/cli.mjs migrate path/to/runtime.sqlite
 node src/runtime/cli.mjs inspect path/to/runtime.sqlite task-id

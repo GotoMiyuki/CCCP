@@ -1,10 +1,25 @@
 {
   "name": "cccp-reference",
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "bin": { "cccp": "./bin/cccp.mjs" },
+  "files": [
+    "bin/cccp.mjs",
+    "src/**/*.mjs",
+    "schemas/*.json",
+    "scripts/export-schemas.mjs",
+    "examples/*.mjs",
+    "examples/chat-config.json",
+    "examples/chat-deepseek-config.json",
+    "examples/project-profile.json",
+    "examples/portable-host-config.json",
+    "examples/portable-project-config.json",
+    "examples/date-demo/**/*.mjs",
+    "docs/USER_GUIDE.md"
+  ],
   "private": true,
   "type": "module",
   "description": "CCCP v1.0 protocol reference implementation",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=24.14" },
   "scripts": {
     "test": "node --test",
     "check": "node scripts/export-schemas.mjs --check",
