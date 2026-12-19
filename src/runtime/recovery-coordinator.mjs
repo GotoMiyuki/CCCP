@@ -17,7 +17,7 @@ export async function recoverController({ state, workspace, tool, agent, taskId,
     && canonical(journal.approval) === canonical(data.approval), 'CORRUPT_RECOVERY', 'Controller reconstruction differs from stored projection');
   // Stop orphaned external execution before Git inspection. On Windows, a
   // still-mounted Docker worktree can temporarily lock the linked index.
-  await workspace.reconcileRepository?.(data.workspace.repository_identity, tool);
+  await workspace.reconcileRepository?.(data.workspace.repository_identity, tool, agent);
   const registered = await workspace.inspectWorkspace(context.workspace_ref);
   requireRuntime(registered.repository_identity === data.workspace.repository_identity, 'REPOSITORY_MISMATCH', 'Recovery workspace identity changed');
   const bound = await workspace.createWorkspace(taskId, context.workspace_ref, data.workspace.base_revision);

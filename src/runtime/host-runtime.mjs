@@ -11,6 +11,7 @@ import { requireRuntime, RuntimeError, unsupported } from './errors.mjs';
 import { controllerJournal } from './controller-journal.mjs';
 import { recoverController, requiresAgentReconciliation } from './recovery-coordinator.mjs';
 import { effectSnapshot, requiresReconciliation } from './tools/effect-reconciler.mjs';
+import { protectedPath } from '../project/path-policy.mjs';
 
 const hostActor = Object.freeze({ id: 'host-runtime', role: 'bridge' });
 const constructionKey = Symbol('validated providers');
@@ -236,7 +237,7 @@ export class HostRuntime {
       const journal = controllerJournal({ payload, principal: context.principal });
       const controller = journal.controller;
       await this.#providers.state.acquireTask?.(context.task_id);
-      await this.#providers.workspace.reconcileRepository?.(registered.repository_identity, this.#providers.tool);
+      await this.#providers.workspace.reconcileRepository?.(registered.repository_identity, this.#providers.tool, this.#providers.agent);
       const lease = await this.#providers.workspace.acquireLease(registered.repository_identity, context.task_id, 'write');
       let workspace;
       try { workspace = await this.#providers.workspace.createWorkspace(context.task_id, context.workspace_ref, null); }
@@ -408,6 +409,11 @@ export class HostRuntime {
           const changes = validateFileChanges(run.artifacts?.file_changes);
           requireRuntime(changes.every(change => task.controller.delegation.paths.some(root => pathWithin(change.path, root))),
             'AUTHORITY_BOUNDARY_EXCEEDED', 'Agent file changes exceed Delegation paths');
+          if (Array.isArray(runRequest.input?.writable_paths)) {
+            requireRuntime(changes.every(change => runRequest.input.writable_paths.some(root => pathWithin(change.path, root))
+              && !protectedPath(change.path, runRequest.input.protected_paths ?? [])),
+            'AUTHORITY_BOUNDARY_EXCEEDED', 'Agent file changes exceed the approved write scope or target protected paths');
+          }
         }
         if (payload.kind === 'review') requireRuntime(canonical(run.output.reviewer) === canonical(context.principal) && run.output.review_level === payload.review_level, 'AUTHORITY_BOUNDARY_EXCEEDED', 'Agent cannot impersonate another reviewer');
         if (payload.kind === 'review' && !agentSimulation && run.output.decision === 'APPROVE') {

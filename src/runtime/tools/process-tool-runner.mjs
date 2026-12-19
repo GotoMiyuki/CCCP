@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
+import { lstat } from 'node:fs/promises';
 import { ToolRunner } from './tool-runner.mjs';
 import { canonicalRepository } from '../workspace/workspace-manager.mjs';
 import { digest } from '../../audit.mjs';
@@ -9,7 +10,8 @@ import { pathWithin, relativePath } from '../../authority.mjs';
 import { jsonCopy, nonempty, validateContext, validateToolResult } from '../contracts.mjs';
 import { requireRuntime } from '../errors.mjs';
 import { effectSnapshot, executionOutcome } from './effect-reconciler.mjs';
-import { agentFileDelta, captureAgentFiles } from '../agent-evidence.mjs';
+import { agentFileDelta, captureAgentFiles, baselineFileDelta } from '../agent-evidence.mjs';
+import { protectedPath } from '../../project/path-policy.mjs';
 
 const exec = promisify(execFile), key = Symbol('Docker preflight');
 const positive = n => Number.isSafeInteger(n) && n > 0;
@@ -32,7 +34,13 @@ export class ProcessToolRunner extends ToolRunner {
       requireRuntime(Array.isArray(binding.argv) && binding.argv.length > 0 && binding.argv.every(s => typeof s === 'string' && !s.includes('\0')) && binding.argv[0].startsWith('/'), 'INVALID_TOOL_BINDING', 'A fixed absolute container executable and argv are required');
       requireRuntime(typeof binding.domain === 'string' && Array.isArray(binding.paths) && binding.paths.length > 0 && typeof binding.write === 'boolean', 'INVALID_TOOL_BINDING', 'Binding needs domain, paths and explicit write mode');
       if ('accepts_agent_input' in binding) requireRuntime(binding.accepts_agent_input === true, 'INVALID_TOOL_BINDING', 'accepts_agent_input must be explicitly true');
+      if ('baseline_diff' in binding) requireRuntime(binding.baseline_diff === true && binding.accepts_agent_input === true,
+        'INVALID_TOOL_BINDING', 'Baseline diff requires an Agent input binding');
       for (const path of binding.paths) relativePath(path);
+      if (binding.cwd !== undefined) requireRuntime(relativePath(binding.cwd) === binding.cwd && !/[\r\n,]/.test(binding.cwd),
+        'INVALID_TOOL_BINDING', 'Binding working directory must be canonical and repository-relative');
+      if (binding.protected_paths !== undefined) requireRuntime(Array.isArray(binding.protected_paths)
+        && binding.protected_paths.every(path => relativePath(path) === path), 'INVALID_TOOL_BINDING', 'Invalid protected paths');
       for (const [name, value] of Object.entries(binding.environment ?? {})) requireRuntime(/^[A-Z_][A-Z0-9_]*$/.test(name) && !/(TOKEN|PASSWORD|SECRET|CREDENTIAL|PRIVATE_KEY|API_KEY)/i.test(name) && typeof value === 'string' && !value.includes('\0'), 'UNSAFE_ENVIRONMENT', 'Secret-like or invalid environment entries are refused');
       for (const value of Object.values(binding.limits ?? {})) requireRuntime(positive(value), 'INVALID_TOOL_BINDING', 'Limits must be positive integers');
     }
@@ -83,6 +91,8 @@ export class ProcessToolRunner extends ToolRunner {
     requireRuntime(binding && !operation.changes_decision && operation.domain === binding.domain && (operation.permission ?? null) === (binding.permission ?? null), 'INVALID_TOOL_BINDING', 'Operation does not match its host-installed binding');
     requireRuntime(!request.agent_input || binding.accepts_agent_input === true, 'INVALID_TOOL_BINDING', 'This tool binding does not accept Agent input');
     if (request.agent_input) { nonempty(request.agent_input.source_run_id, 'source_run_id'); requireRuntime(binding.write, 'INVALID_TOOL_BINDING', 'Agent input requires a writable binding'); }
+    if (request.agent_input && binding.protected_paths) requireRuntime(request.agent_input.file_changes.every(change =>
+      !protectedPath(change.path, binding.protected_paths)), 'AUTHORITY_BOUNDARY_EXCEEDED', 'Candidate targets a protected path');
     requireRuntime(!request.delegation.forbidden.includes(operation.domain), 'AUTHORITY_BOUNDARY_EXCEEDED', 'Domain is forbidden');
     requireRuntime(policy?.network === 'deny' && policy.enforced === true && policy.tool_allowlist?.includes(operation.id), 'INVALID_TOOL_POLICY', 'Enforced deny-network policy and tool allowlist required');
     const paths = [...new Set(binding.paths.map(relativePath))];
@@ -100,13 +110,24 @@ export class ProcessToolRunner extends ToolRunner {
     const started = new Date().toISOString(); let before, after = null, beforeAgent = null, fileDelta = null;
     let exitCode = null, stopped = false, stdout = '', stderr = '', failure = null;
     try {
-      before = await effectSnapshot(repository, paths);
+      before = await effectSnapshot(repository, paths, { protectedPaths: binding.protected_paths });
+      const workingDirectory = binding.cwd ?? '.';
+      if (workingDirectory !== '.') {
+        requireRuntime(paths.some(path => pathWithin(path, workingDirectory) || pathWithin(workingDirectory, path)),
+          'INVALID_TOOL_BINDING', 'Working directory is outside the mounted scope');
+        let directory = repository;
+        for (const component of workingDirectory.split('/')) {
+          directory = join(directory, component);
+          requireRuntime((await lstat(directory)).isDirectory(), 'INVALID_TOOL_BINDING', 'Working directory is missing or redirected');
+        }
+      }
       if (request.agent_input) beforeAgent = await captureAgentFiles(repository, request.agent_input.file_changes);
       requireRuntime(!await this.#container(identity), 'ATTEMPT_ALREADY_EXISTS', 'Container from this attempt already exists; reconcile before continuing');
-      const args = ['container', 'create', '--name', `cccp-${identity}`, '--label', `${labelKey}=${identity}`, '--read-only', '--network', 'none',
+      const args = ['container', 'create', '--pull', 'never', '--name', `cccp-${identity}`, '--label', `${labelKey}=${identity}`, '--read-only', '--network', 'none',
         '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '64', '--memory', String(limits.memory_bytes), '--memory-swap', String(limits.memory_bytes),
         '--cpus', '1', '--ulimit', `cpu=${Math.ceil(limits.cpu_ms / 1000)}`, '--ulimit', `fsize=${limits.file_size_bytes}`, '--ulimit', 'nofile=256:256',
-        '--init', '--no-healthcheck', '--log-driver', 'none', '--tmpfs', '/tmp:rw,noexec,nosuid,size=16777216', '--workdir', '/workspace', '--entrypoint', binding.argv[0]];
+        '--init', '--no-healthcheck', '--log-driver', 'none', '--tmpfs', '/tmp:rw,noexec,nosuid,size=16777216', '--workdir',
+        workingDirectory === '.' ? '/workspace' : `/workspace/${workingDirectory}`, '--entrypoint', binding.argv[0]];
       if (request.agent_input) args.push('--interactive');
       // Mount only delegated subtrees, never the host repository root or .git.
       for (const path of paths.filter(path => !paths.some(other => other !== path && pathWithin(path, other)))) args.push('--mount', `type=bind,bind-recursive=disabled,src=${join(repository, path)},dst=/workspace/${path}${binding.write ? '' : ',readonly'}`);
@@ -116,7 +137,7 @@ export class ProcessToolRunner extends ToolRunner {
         await this.#command(args); run.created = true;
         if (!run.interrupted) {
           // Inventory a second time immediately before start to detect host-side replacement.
-          const checked = await effectSnapshot(repository, paths);
+          const checked = await effectSnapshot(repository, paths, { protectedPaths: binding.protected_paths });
           requireRuntime(checked.fingerprint === before.fingerprint, 'UNSAFE_MOUNT', 'Mounted files changed before dispatch');
           if (!run.interrupted) {
             const output = await this.#attach(run, limits, request.agent_input); stdout = output.stdout; stderr = output.stderr;
@@ -127,9 +148,16 @@ export class ProcessToolRunner extends ToolRunner {
       exitCode = container && !container.State.Running ? container.State.ExitCode : null;
       if (container?.State.OOMKilled || exitCode >= 128) run.interrupted ??= 'resource_or_signal';
       stopped = (await this.#stop(identity)).stopped;
-      after = await effectSnapshot(repository, paths);
-      if (request.agent_input) fileDelta = agentFileDelta({ sourceRunId: request.agent_input.source_run_id, before: beforeAgent,
-        after: await captureAgentFiles(repository, request.agent_input.file_changes, { requireExpected: true }) });
+      after = await effectSnapshot(repository, paths, { protectedPaths: binding.protected_paths });
+      if (request.agent_input) {
+        fileDelta = agentFileDelta({ sourceRunId: request.agent_input.source_run_id, before: beforeAgent,
+          after: await captureAgentFiles(repository, request.agent_input.file_changes, { requireExpected: true }) });
+        if (binding.baseline_diff) {
+          fileDelta.baseline_delta = await baselineFileDelta(repository, request.workspace.base_revision, paths, request.agent_input.source_run_id);
+          const checked = await effectSnapshot(repository, paths, { protectedPaths: binding.protected_paths });
+          requireRuntime(checked.fingerprint === after.fingerprint, 'UNSAFE_MOUNT', 'Files changed during baseline difference capture');
+        }
+      }
     } catch (error) { failure = error.code ?? 'TOOL_FAILED'; }
     finally {
       if (run.created) {
@@ -140,7 +168,8 @@ export class ProcessToolRunner extends ToolRunner {
     const outcome = failure ? 'EFFECT_UNKNOWN' : executionOutcome({ exitCode, interrupted: run.interrupted, stopped, before, after });
     const result = validateToolResult({ outcome, stdout, stderr, exit_code: exitCode, started_at: started, finished_at: new Date().toISOString(),
       repository_before: before ?? null, repository_after: after, interruption_reason: run.interrupted, error_code: failure, process_tree_stopped: stopped,
-      execution: { backend: 'docker', identity, image: this.#image, paths, writable: binding.write, network: 'none', limits },
+      execution: { backend: 'docker', identity, image: this.#image, context: this.#context, paths,
+        cwd: binding.cwd ?? '.', argv: binding.argv, writable: binding.write, network: 'none', limits },
       ...(fileDelta ? { file_delta: fileDelta } : {}), simulation: false }, { allowReal: true });
     run.result = result; run.status = 'COMPLETED'; return result;
   }

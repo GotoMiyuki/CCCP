@@ -6,6 +6,7 @@ import { check, defaultProfile } from '../contracts.mjs';
 import { record, nonempty } from '../runtime/contracts.mjs';
 import { safeGit } from '../safe-git.mjs';
 import { discussionBackend } from './responses.mjs';
+import { locateWorkspace } from '../workspace/location.mjs';
 
 const defaultConfig = fileURLToPath(new URL('../../examples/chat-config.json', import.meta.url));
 
@@ -48,6 +49,14 @@ export async function loadChatConfig(path = defaultConfig, env = process.env) {
 }
 
 export async function snapshotProject(project) {
+  if (project.repositoryId) {
+    const location = await locateWorkspace(project.repository);
+    if (location.repository !== project.repository || location.commonDirectory !== project.commonDirectory
+        || location.identity !== project.repositoryIdentity || location.sourceIdentity !== project.sourceIdentity) {
+      throw new Error('来源工作区身份已变化，请先对账');
+    }
+    return { ...project, commit: location.commit };
+  }
   const repository = await realpath(project.repository);
   const { stdout } = await safeGit(repository, ['rev-parse', '--show-toplevel', 'HEAD']);
   const [root, commit] = stdout.trimEnd().split(/\r?\n/);

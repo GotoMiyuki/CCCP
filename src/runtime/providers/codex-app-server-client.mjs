@@ -73,7 +73,7 @@ export class CodexAppServerClient {
           send({ id: message.id, error: { code: -32001, message: 'CCCP Host denies unconfigured server requests' } });
         }
       });
-      send({ method: 'initialize', id: 0, params: { clientInfo: { name: 'cccp_reference_runtime', title: 'CCCP Reference Runtime', version: '0.2.0' } } });
+      send({ method: 'initialize', id: 0, params: { clientInfo: { name: 'cccp_reference_runtime', title: 'CCCP Reference Runtime', version: '0.3.0' } } });
     });
     return { binding: Object.freeze({ backend: 'codex-app-server', pid: child.pid, run_id: runId }), result };
   }

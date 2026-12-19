@@ -30,7 +30,7 @@ export async function confinedPath(repository, path) {
 export async function discover(repository, { relatedPaths = ['.'], context = [], architectureObservations = [], reusableImplementations = [], testStatus = 'unknown', testEvidence = [] } = {}) {
   const root = await realpath(repository);
   assert((await lstat(root)).isDirectory(), 'REPOSITORY_FAILURE', 'Repository path must be a directory');
-  const git = async args => (await safeGit(root, args)).stdout;
+  const git = async args => (await safeGit(root, args, { readOnly: true })).stdout;
   let branch = null; let commit = null; let status = null;
   try { await git(['rev-parse', '--git-dir']); }
   catch (error) {

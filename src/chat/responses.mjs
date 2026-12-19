@@ -1,4 +1,5 @@
 import { pathWithin, relativePath } from '../authority.mjs';
+import { protectedPath } from '../project/path-policy.mjs';
 
 const providers = new Map([
   ['openai-responses', {
@@ -46,21 +47,24 @@ export function validateDraft(value, project) {
   if (!suggestedPaths.every(path => project.allowedPaths.some(root => pathWithin(path, root)))) {
     throw new Error('模型建议的路径超出项目配置。请澄清修改范围后再生成草稿');
   }
+  if (project.protectedPaths && suggestedPaths.some(path => protectedPath(path, project.protectedPaths))) {
+    throw new Error('模型建议涉及受保护路径或整个仓库，请限定明确的安全范围');
+  }
   return { draft: { ...draft, suggested_paths: suggestedPaths } };
 }
 
 export function createDiscussionProvider({ provider, model, apiKey, fetchImpl = fetch }) {
   const { name, endpoint, options } = discussionBackend(provider);
   return async ({ project, messages, draft = false, previousDraft, signal }) => {
-    const { description, allowedPaths, verificationCommands, forbiddenOperations } = project;
+    const { description, allowedPaths, verificationCommands, forbiddenOperations, protectedPaths } = project;
     const instructions = [
       '你是 CCCP 的需求讨论助手。用用户的语言澄清软件需求，区分目标、实现建议和可验证的预期结果。',
       '你看不到仓库文件，也没有工具和审批权限。请根据用户提供的信息和项目配置给建议，避免声称已读取或已修改仓库。',
       '必要时追问，不要编造用户同意的条件或批准。建议的路径必须在配置范围内。验证命令以配置为准。',
       draft
-        ? '整理最新讨论为草稿。已有信息足够时将 questions 留空。若目标、验收或范围仍有歧义，用 questions 追问，尚未确定的字段可填空。'
+        ? '整理最新讨论为草稿。已有信息足够时将 questions 留空。若目标、验收或范围仍有歧义，用 questions 追问，尚未确定的字段可填空。批准由 CCCP 后续独立命令处理，只有是否批准尚未确定时仍应正常生成草稿。'
         : '这是一轮普通对话。优先回答用户，再提出必要的澄清问题。',
-      `项目参考数据 ${JSON.stringify({ description, allowedPaths, verificationCommands, forbiddenOperations })}`,
+      `项目参考数据 ${JSON.stringify({ description, allowedPaths, verificationCommands, forbiddenOperations, protectedPaths })}`,
       ...(previousDraft ? [`上一版候选草稿，仅供讨论参考 ${JSON.stringify(previousDraft)}`] : []),
     ].join('\n');
     const input = messages.map(({ role, content }) => ({ role, content }));

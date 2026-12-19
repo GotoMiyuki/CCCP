@@ -6,7 +6,7 @@ M3 的 ProcessToolRunner、GitWorkspaceManager、持久仓库租约和真实 Doc
 
 M2 扩展见 [PERSISTENCE_SPEC.md](PERSISTENCE_SPEC.md) 和 [ADR 0002](adr/0002-durable-runtime.md)。下文 M1 能力限制与 RT-01～RT-10 为历史基线。装配 SQLite State/Evidence/Identity providers 时，Runtime contract 为 0.2、storage schema 为 sqlite-1，支持受验证的 recoverTask。内存装配拒绝 crash_recovery。M4 审查和验收进度见 [M4 R3 交接](M4_R3_HANDOFF.md)。
 
-状态：Human 批准范围内的实现规范。对应 CCCP Protocol 1.0；Runtime contract 0.2；Runtime implementation 与包版本为 0.2.0。
+状态：Human 批准范围内的实现规范。M5 的 Runtime implementation 与包版本更新为 0.3.0；CCCP Protocol 1.0、Runtime contract 0.2 和既有 Controller 转移保持原契约。便携 CLI 复用这些接口与本机 SQLite 存储。
 
 ## 1. 范围与信任边界
 

@@ -3,12 +3,14 @@ import { join, relative, isAbsolute } from 'node:path';
 import { digest } from '../../audit.mjs';
 import { relativePath } from '../../authority.mjs';
 import { requireRuntime } from '../errors.mjs';
+import { protectedPath } from '../../project/path-policy.mjs';
 
 // Unlike Discovery, this inventory includes ignored files. Links and hard links
 // are refused: a writable mount must not alias an undelegated host file.
-export async function effectSnapshot(repository, paths, { maxEntries = 20000, maxBytes = 64 * 1024 * 1024 } = {}) {
+export async function effectSnapshot(repository, paths, { maxEntries = 20000, maxBytes = 64 * 1024 * 1024, protectedPaths } = {}) {
   const root = await realpath(repository), entries = []; let bytes = 0;
   async function visit(path, name) {
+    requireRuntime(!protectedPaths || !protectedPath(name, protectedPaths), 'UNSAFE_MOUNT', 'Mount contains a protected path');
     requireRuntime(entries.length < maxEntries, 'UNSAFE_MOUNT', 'Mount inventory exceeds configured bound');
     const stat = await lstat(path);
     requireRuntime(!stat.isSymbolicLink() && (stat.isDirectory() || stat.isFile() && stat.nlink === 1), 'UNSAFE_MOUNT', 'Links and special files cannot be mounted');

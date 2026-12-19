@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ChatGPTReviewProvider, CodexAgentProvider, DeepSeekReviewProvider, OpenAIReviewProvider, RoutedAgentProvider, agentFileDelta, captureAgentFiles, validateFileChanges } from '../src/index.mjs';
 import { codex, chatgpt } from '../examples/fixtures.mjs';
+import { baselineFileDelta, readableReviewInput } from '../src/runtime/agent-evidence.mjs';
+import { safeGit } from '../src/safe-git.mjs';
 
 const context = principal => ({ task_id: 'task', principal, state_version: 3, delegation_ref: 'delegation', workspace_ref: 'workspace', correlation_id: 'correlation' });
 const base = (principal, patch = {}) => ({ run_id: 'run', template_version: 'm4-v1', input: {}, context: context(principal), input_schema: 'RuntimeAgentInput',
@@ -123,7 +125,48 @@ test('DeepSeek review provider uses the Responses wire format without claiming O
   assert.equal(capabilities.recovery, false); assert.equal(capabilities.cancellation, false);
   assert.equal(run.provider, 'deepseek-responses'); assert.equal(run.provider_kind, 'deepseek-reviewer');
   assert.equal(run.execution_binding.backend, 'deepseek-responses'); assert.equal(run.review_boundary, 'independent-run');
-  assert.deepEqual(await provider.reconcile(run), { stopped: false, result_discarded: false, reason: 'stateless_response_unverifiable' });
+  assert.deepEqual(await provider.reconcile(run), { stopped: true, result_discarded: true, reason: 'recorded_completed' });
+  assert.deepEqual(await provider.reconcile({ execution_binding: { backend: 'deepseek-responses', response_id: 'old' } }),
+    { stopped: false, result_discarded: false, reason: 'stateless_response_unverifiable' });
+});
+
+test('stateless review commits observed terminal status even if there is no usable review output', async () => {
+  let binding, requests = 0;
+  const provider = new DeepSeekReviewProvider({ apiKey: 'test-key', model: 'fixture', fetchImpl: async () => {
+    requests++;
+    return { ok: true, status: 200, json: async () => ({ id: 'incomplete-response', status: 'incomplete' }) };
+  } });
+  const run = provider.dispatch('review', base(chatgpt, { input: frozenInput, review_level: 'R3' }),
+    { onBinding: async value => { binding = value; } });
+  await assert.rejects(run.result, { code: 'AGENT_FAILED' });
+  assert.equal(binding.terminal_status, 'incomplete');
+  assert.deepEqual(await provider.reconcile({ execution_binding: binding }), { stopped: true, result_discarded: true, reason: 'recorded_incomplete' });
+  assert.equal(requests, 1);
+});
+
+test('baseline difference includes earlier changes during revision without admitting unrelated paths', async t => {
+  const repo = await mkdtemp(join(tmpdir(), 'cccp-baseline-diff-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  await mkdir(join(repo, 'src'));
+  await writeFile(join(repo, 'src/one.txt'), 'old one');
+  await writeFile(join(repo, 'src/two.txt'), 'old two');
+  await writeFile(join(repo, 'other.txt'), 'old unrelated');
+  await safeGit(repo, ['init']);
+  await safeGit(repo, ['add', '.']);
+  await safeGit(repo, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'base']);
+  const base = (await safeGit(repo, ['rev-parse', 'HEAD'])).stdout.trim();
+  await writeFile(join(repo, 'src/one.txt'), 'first cycle');
+  await writeFile(join(repo, 'src/two.txt'), 'second cycle');
+  await writeFile(join(repo, 'other.txt'), 'unrelated modification');
+  const baseline = await baselineFileDelta(repo, base, ['src'], 'revision');
+  assert.equal(baseline.base_revision, base);
+  assert.deepEqual(baseline.changes.map(item => item.path), ['src/one.txt', 'src/two.txt']);
+  const artifact = { type: 'DIFF', artifact_ref: 'evidence:fixture', content: JSON.stringify({
+    format: 'cccp-file-delta-v1', changes: [baseline.changes[1]], baseline_delta: baseline,
+  }) };
+  const view = readableReviewInput({ artifacts: [artifact] }).readable_diffs[0];
+  assert.deepEqual(view.files.map(item => [item.path, item.before, item.after]),
+    [['src/one.txt', 'old one', 'first cycle'], ['src/two.txt', 'old two', 'second cycle']]);
 });
 
 test('Routed provider advertises real agents only with a distinct independent reviewer', async () => {

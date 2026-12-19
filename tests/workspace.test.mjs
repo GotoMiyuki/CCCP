@@ -44,9 +44,15 @@ test('expired live cross-process owner blocks takeover; a dead owner requires ex
   await assert.rejects(manager.reconcileRepository(workspace.repository_identity, {}), raises('LEASE_CONFLICT'));
   const exited = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await exited;
   await assert.rejects(manager.acquireLease(workspace.repository_identity, 'next'), raises('RECONCILIATION_REQUIRED'));
-  await new SqliteStateStore({ database }).create('child-task', { operations: [{ attempt_id: 'orphan', phase: 'RUNNING', simulation: false, execution_binding: { identity: 'original' } }] });
+  await new SqliteStateStore({ database }).create('child-task', { operations: [{ attempt_id: 'orphan', phase: 'RUNNING', simulation: false, execution_binding: { identity: 'original' } }],
+    agent_runs: [{ run_id: 'old-agent', status: 'RUNNING', simulation: false }] });
   await assert.rejects(manager.reconcileRepository(workspace.repository_identity, { reconcile: async () => ({ stopped: false }) }), raises('RECONCILIATION_REQUIRED'));
-  await manager.reconcileRepository(workspace.repository_identity, { reconcile: async input => { assert.equal(input.execution_binding.identity, 'original'); return { stopped: true }; } });
+  const tool = { reconcile: async input => { assert.equal(input.execution_binding.identity, 'original'); return { stopped: true }; } };
+  await assert.rejects(manager.reconcileRepository(workspace.repository_identity, tool), raises('RECONCILIATION_REQUIRED'));
+  await manager.reconcileRepository(workspace.repository_identity, tool, {
+    capabilities: async () => ({ simulation: false }),
+    reconcile: async run => { assert.equal(run.run_id, 'old-agent'); return { stopped: true }; },
+  });
   const lease = await manager.acquireLease(workspace.repository_identity, 'next'); await manager.releaseLease(lease.lease_id);
 });
 test('mount inventory rejects traversal, junctions, hard links and Git metadata, and includes ignored files', async t => {

@@ -2,15 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-export async function openSessionStore(path) {
+export async function openSessionStore(path, { readOnly = false } = {}) {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 24 || (major === 24 && minor < 14)) throw new Error('交互宿主需要 Node.js 24.14 或以上');
 
-  await mkdir(dirname(path), { recursive: true });
+  if (!readOnly) await mkdir(dirname(path), { recursive: true });
   const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(path, { timeout: 5000, allowExtension: false });
+  const db = new DatabaseSync(path, { readOnly, timeout: 5000, allowExtension: false });
   try {
-    db.exec(`
+    if (!readOnly) db.exec(`
       PRAGMA journal_mode=WAL;
       PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS chat_sessions (
@@ -24,6 +24,10 @@ export async function openSessionStore(path) {
     throw error;
   }
   return {
+    list() {
+      return db.prepare('SELECT revision, data FROM chat_sessions ORDER BY rowid DESC').all()
+        .map(row => ({ ...JSON.parse(row.data), revision: row.revision }));
+    },
     create(project) {
       const session = { id: randomUUID(), project, messages: [], drafts: [] };
       db.prepare('INSERT INTO chat_sessions VALUES (?, 0, ?)').run(session.id, JSON.stringify(session));
