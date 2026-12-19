@@ -15,19 +15,28 @@ export function containsPath(root, path) {
 
 export async function existingOrFuturePath(path) {
   const absolute = resolve(path);
-  try { return await realpath(absolute); }
-  catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    // A dangling link is not an ordinary missing directory.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { return await realpath(absolute); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
     const entry = await lstat(absolute).catch(e => {
       if (e.code !== 'ENOENT') throw e;
       return null;
     });
-    assert(!entry, 'INVALID_PATH', 'Storage contains a dangling link');
+    if (entry) {
+      // Another registration can create a directory between realpath and lstat.
+      // Resolve again while continuing to reject unresolved symbolic links.
+      try { return await realpath(absolute); }
+      catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        assert(!entry.isSymbolicLink(), 'INVALID_PATH', 'Storage contains a dangling link');
+        continue;
+      }
+    }
     const parent = dirname(absolute);
     assert(parent !== absolute, 'INVALID_PATH', 'No existing storage ancestor');
     return resolve(await existingOrFuturePath(parent), relative(parent, absolute));
   }
+  assert(false, 'INVALID_PATH', 'Storage path changed repeatedly during resolution');
 }
 
 // File-system identity detects directory replacement and same-volume moves.

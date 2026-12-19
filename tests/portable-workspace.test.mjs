@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { locateWorkspace } from '../src/workspace/location.mjs';
+import { existingOrFuturePath, locateWorkspace } from '../src/workspace/location.mjs';
 import { registerRepository, lookupRepository, knownLegacyData, reassociateRepository } from '../src/workspace/registry.mjs';
 import { GitWorkspaceManager, SqliteDatabase } from '../src/runtime/index.mjs';
 import { safeGit } from '../src/safe-git.mjs';
@@ -84,6 +84,20 @@ test('concurrent first registration uses one identifier and rejects legacy alter
   const location = await locateWorkspace(repository);
   await assert.rejects(registerRepository(location, { home, mode: 'legacy', legacyDatabase: join(repository, '.cccp/chat.sqlite') }),
     raises('REPOSITORY_AUTHORITY_CONFLICT'));
+});
+
+test('future storage paths tolerate concurrent directory creation and still reject dangling links', async t => {
+  const { root } = await fixture(t);
+  const canonicalRoot = await realpath(root);
+  await Promise.all(Array.from({ length: 64 }, async (_, index) => {
+    const path = join(canonicalRoot, `concurrent-${index}`);
+    const [actual] = await Promise.all([existingOrFuturePath(path), mkdir(path)]);
+    assert.equal(actual, path);
+  }));
+  const dangling = join(canonicalRoot, 'dangling-storage');
+  await symlink(join(canonicalRoot, 'missing'), dangling, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(existingOrFuturePath(dangling), raises('INVALID_PATH'));
+  await assert.rejects(existingOrFuturePath(join(dangling, 'nested')), raises('INVALID_PATH'));
 });
 
 test('unborn workspaces are discoverable, legacy data and identity replacement fail closed', async t => {
